@@ -1,171 +1,198 @@
-import { useState } from 'react';
+import React, { useState } from 'react';
 import './App.css';
 
-// --- DATENMODELL ---
-type Option = { label: string; points: number };
+// --- DATENMODELLE ---
+type Industry = 'Schreinerei' | 'IT & Elektronik' | 'Baugewerbe' | 'Allgemein';
+type QuestionType = 'radio' | 'number';
 
 type Question = {
     id: string;
+    industry: Industry[];
     text: string;
-    options: Option[];
-    requiresUpload?: boolean;
+    type: QuestionType;
+    options?: { label: string; points: number; requiresProof?: boolean }[];
+    min?: number;
+    max?: number;
+    thresholdForProof?: number;
 };
 
-// Unsere Fragen basierend auf der SWOT/TOWS Analyse
+// --- FRAGEN-DATENBANK ---
 const QUESTIONS: Question[] = [
     {
-        id: 'q1',
-        text: '1. Wie hoch ist der Anteil an recycelten Materialien in Ihrer Produktion?',
-        options: [
-            { label: 'Über 50%', points: 40 },
-            { label: '10% bis 50%', points: 20 },
-            { label: 'Unter 10%', points: 0 },
-        ],
-        requiresUpload: true, // Wegen Greenwashing-Risiko!
+        id: 'q_holz',
+        industry: ['Schreinerei'],
+        text: 'Wie viel Prozent Ihrer Holzabfälle (Späne/Verschnitt) werden in einem geschlossenen Kreislauf wiederverwertet?',
+        type: 'number',
+        min: 0,
+        max: 100,
+        thresholdForProof: 50,
     },
     {
-        id: 'q2',
-        text: '2. Bieten Sie einen Reparaturservice oder eine Produktrücknahme an?',
+        id: 'q_it',
+        industry: ['IT & Elektronik'],
+        text: 'Bieten Sie für Ihre verkauften Geräte ein "Refurbished"-Rücknahmeprogramm an?',
+        type: 'radio',
         options: [
-            { label: 'Ja, vollständig etabliert', points: 30 },
-            { label: 'Teilweise', points: 15 },
+            { label: 'Ja, zertifiziert (Beweis nötig)', points: 40, requiresProof: true },
+            { label: 'Wir nehmen Altgeräte nur zurück', points: 15 },
             { label: 'Nein', points: 0 },
         ],
     },
     {
-        id: 'q3',
-        text: '3. Nutzen Sie für teure Baumaschinen Leasing- oder Sharing-Modelle?',
+        id: 'q_allgemein_1',
+        industry: ['Schreinerei', 'IT & Elektronik', 'Baugewerbe', 'Allgemein'],
+        text: 'Besitzen Sie ein offizielles ISO 14001 Umwelt-Zertifikat?',
+        type: 'radio',
         options: [
-            { label: 'Ja, fast ausschliesslich', points: 30 },
-            { label: 'Teilweise', points: 10 },
-            { label: 'Nein, wir kaufen alles neu', points: 0 },
+            { label: 'Ja (Zertifikat hochladen)', points: 50, requiresProof: true },
+            { label: 'Nein', points: 0 },
         ],
     }
 ];
 
-// --- HAUPTKOMPONENTE ---
 export default function App() {
-    const [step, setStep] = useState<'start' | 'form' | 'result'>('start');
-    const [answers, setAnswers] = useState<Record<string, number>>({});
-    const [uploads, setUploads] = useState<Record<string, boolean>>({});
+    const [step, setStep] = useState<'start' | 'industry' | 'form' | 'result'>('start');
+    const [selectedIndustry, setSelectedIndustry] = useState<Industry | null>(null);
 
-    // Berechnet, ob alle Fragen beantwortet wurden (und ob Pflicht-Uploads gemacht wurden)
-    const isFormComplete = () => {
-        for (const q of QUESTIONS) {
-            if (answers[q.id] === undefined) return false;
-            if (q.requiresUpload && answers[q.id] > 0 && !uploads[q.id]) return false;
+    const [answers, setAnswers] = useState<Record<string, any>>({});
+    const [uploadedFiles, setUploadedFiles] = useState<Record<string, File>>({});
+    const [fileErrors, setFileErrors] = useState<Record<string, string>>({});
+
+    const getRelevantQuestions = () => QUESTIONS.filter(q => q.industry.includes(selectedIndustry || 'Allgemein'));
+
+    const needsProof = (q: Question) => {
+        const answer = answers[q.id];
+        if (answer === undefined || answer === '') return false;
+        if (q.type === 'radio') {
+            return q.options?.find(o => o.points === answer)?.requiresProof || false;
         }
-        return true;
+        return q.type === 'number' && answer >= (q.thresholdForProof || 999);
     };
 
-    const calculateTotalScore = () => {
-        return Object.values(answers).reduce((sum, points) => sum + points, 0);
-    };
+    const handleFileUpload = (qId: string, event: React.ChangeEvent<HTMLInputElement>) => {
+        const file = event.target.files?.[0];
+        if (!file) return;
 
-    const handleOptionChange = (questionId: string, points: number) => {
-        setAnswers(prev => ({ ...prev, [questionId]: points }));
-    };
-
-    const handleFileUpload = (questionId: string, event: React.ChangeEvent<HTMLInputElement>) => {
-        if (event.target.files && event.target.files.length > 0) {
-            setUploads(prev => ({ ...prev, [questionId]: true }));
+        if (file.type !== 'application/pdf' && file.type !== 'image/png') {
+            setFileErrors(prev => ({ ...prev, [qId]: 'Falsches Format: Bitte laden Sie eine PDF oder PNG Datei hoch.' }));
+            const newUploads = {...uploadedFiles};
+            delete newUploads[qId];
+            setUploadedFiles(newUploads);
+            return;
         }
+
+        setFileErrors(prev => ({ ...prev, [qId]: '' }));
+        setUploadedFiles(prev => ({ ...prev, [qId]: file }));
     };
 
-    // --- RENDERING ---
+    const isFormValid = () => {
+        return getRelevantQuestions().every(q => {
+            if (answers[q.id] === undefined || answers[q.id] === '') return false;
+            if (needsProof(q) && !uploadedFiles[q.id]) return false;
+            return true;
+        });
+    };
+
     return (
         <div className="container">
             <div className="header">
                 <h1>CircuScore</h1>
-                <div className="subtitle">KMU Nachhaltigkeits-Rating für Regionalbanken</div>
+                <p className="subtitle">Nachhaltigkeits-Rating für lokale KMU-Kredite</p>
             </div>
 
             {/* SCHRITT 1: START */}
             {step === 'start' && (
-                <div style={{ textAlign: 'center' }}>
-                    <h2>Willkommen im Berater-Dashboard</h2>
-                    <p>Erfassen Sie die Kreislauffähigkeit des KMU-Kunden in unter 15 Minuten, um den Zinsrabatt für den Eco-Kredit zu berechnen.</p>
-                    <button className="btn-primary" onClick={() => setStep('form')}>
-                        Neue Bewertung starten
+                <div className="card text-center">
+                    <h2>Willkommen beim Rating</h2>
+                    <p>Dieses Tool bewertet Ihre Kreislauffähigkeit in wenigen Minuten. Halten Sie notwendige Belege als PDF oder PNG bereit.</p>
+                    <button className="btn-primary mt-4" onClick={() => setStep('industry')}>
+                        Bewertung starten
                     </button>
                 </div>
             )}
 
-            {/* SCHRITT 2: FRAGEBOGEN */}
+            {/* SCHRITT 2: BRANCHE WÄHLEN */}
+            {step === 'industry' && (
+                <div className="card">
+                    <h2 className="text-center mb-4">Wählen Sie Ihre Branche</h2>
+                    <div className="industry-grid">
+                        {(['Schreinerei', 'IT & Elektronik', 'Baugewerbe', 'Allgemein'] as Industry[]).map(ind => (
+                            <button key={ind} className="industry-btn" onClick={() => { setSelectedIndustry(ind); setStep('form'); }}>
+                                {ind}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            {/* SCHRITT 3: FRAGEBOGEN */}
             {step === 'form' && (
-                <div>
-                    {QUESTIONS.map((q) => (
+                <div className="form-container">
+                    <div className="industry-badge">Branche: {selectedIndustry}</div>
+                    {getRelevantQuestions().map(q => (
                         <div key={q.id} className="card">
                             <div className="question-title">{q.text}</div>
-                            <div className="options">
-                                {q.options.map((opt, idx) => (
-                                    <label key={idx} className="option-label">
-                                        <input
-                                            type="radio"
-                                            name={q.id}
-                                            value={opt.points}
-                                            checked={answers[q.id] === opt.points}
-                                            onChange={() => handleOptionChange(q.id, opt.points)}
-                                        />
-                                        {opt.label}
-                                    </label>
-                                ))}
-                            </div>
 
-                            {/* WT-Strategie: Beweis-Upload gegen Greenwashing */}
-                            {q.requiresUpload && answers[q.id] > 0 && (
-                                <div className="upload-section">
-                                    <strong>⚠️ Verifizierung erforderlich:</strong> Da Punkte beansprucht werden, laden Sie bitte einen Beleg hoch (z.B. Recycling-Zertifikat oder Foto der Quittung).
-                                    <br />
-                                    <input
-                                        type="file"
-                                        className="upload-input"
-                                        onChange={(e) => handleFileUpload(q.id, e)}
-                                    />
+                            {q.type === 'radio' && (
+                                <div className="options-group">
+                                    {q.options?.map((opt, idx) => (
+                                        <label key={idx} className={`radio-label ${answers[q.id] === opt.points ? 'selected' : ''}`}>
+                                            <input type="radio" name={q.id} value={opt.points} checked={answers[q.id] === opt.points} onChange={() => setAnswers({...answers, [q.id]: opt.points})} />
+                                            <span>{opt.label}</span>
+                                        </label>
+                                    ))}
+                                </div>
+                            )}
+
+                            {q.type === 'number' && (
+                                <div className="number-input-wrapper">
+                                    <input type="number" className="number-input" placeholder={`Wert in %`} value={answers[q.id] || ''} onChange={(e) => setAnswers({...answers, [q.id]: Number(e.target.value)})} />
+                                </div>
+                            )}
+
+                            {needsProof(q) && (
+                                <div className={`upload-box ${uploadedFiles[q.id] ? 'has-file' : ''}`}>
+                                    <div className="upload-header">
+                                        <strong>📎 Beleg erforderlich</strong>
+                                        <span className="upload-info">Nur PDF oder PNG</span>
+                                    </div>
+                                    <p className="upload-desc">Gemäss Richtlinien muss diese Angabe belegt werden.</p>
+                                    <input type="file" accept=".pdf, image/png" className="file-input" onChange={(e) => handleFileUpload(q.id, e)} />
+                                    {fileErrors[q.id] && <div className="error-text">{fileErrors[q.id]}</div>}
+                                    {uploadedFiles[q.id] && !fileErrors[q.id] && <div className="file-success">✅ {uploadedFiles[q.id].name} hochgeladen</div>}
                                 </div>
                             )}
                         </div>
                     ))}
-
-                    <button
-                        className="btn-primary"
-                        disabled={!isFormComplete()}
-                        onClick={() => setStep('result')}
-                    >
-                        Score berechnen & Auswerten
+                    <button className="btn-primary" disabled={!isFormValid()} onClick={() => setStep('result')}>
+                        Antrag zur Prüfung einreichen
                     </button>
                 </div>
             )}
 
-            {/* SCHRITT 3: RESULTAT */}
+            {/* SCHRITT 4: RESULTAT & PENDING STATUS */}
             {step === 'result' && (
-                <div className="result-section">
-                    <h2>Auswertung abgeschlossen</h2>
-                    <div className="score-circle">
-                        {calculateTotalScore()}
+                <div className="result-container">
+                    <div className="status-banner">
+                        <h2>⏳ Warten auf Genehmigung</h2>
+                        <p>Ihr Antrag wurde erfasst. Dokumente werden innerhalb von <strong>24-48 Stunden</strong> manuell verifiziert.</p>
+                        <p className="status-note">
+                            <em>Sollten Belege während des Bankgesprächs nicht griffbereit gewesen sein, erhalten Sie einen Link per E-Mail, um diese später nachzureichen.</em>
+                        </p>
                     </div>
-                    <p>Maximale Punktzahl: 100</p>
-
-                    {calculateTotalScore() >= 60 ? (
-                        <div className="success-text">
-                            ✅ Zinsrabatt bewilligt! Das KMU erhält den Eco-Kredit (0.5% Zinsreduktion).
-                        </div>
-                    ) : (
-                        <div className="fail-text">
-                            ❌ Nicht ausreichend. Das KMU erhält den Standard-Kredit.
-                        </div>
-                    )}
-
-                    <button
-                        className="btn-primary"
-                        style={{ marginTop: '40px', backgroundColor: '#666' }}
-                        onClick={() => {
-                            setAnswers({});
-                            setUploads({});
-                            setStep('start');
-                        }}
-                    >
-                        Zurück zum Dashboard
+                    <div className="card">
+                        <h3 className="review-title">Eingereichte Dokumente</h3>
+                        <ul className="review-list">
+                            {getRelevantQuestions().filter(q => needsProof(q)).map(q => (
+                                <li key={q.id} className="review-item">
+                                    <span className="file-name">{uploadedFiles[q.id]?.name}</span>
+                                    <span className="badge-pending">Ausstehend</span>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                    <button className="btn-secondary mt-4 w-100" onClick={() => { setStep('start'); setAnswers({}); setUploadedFiles({}); setSelectedIndustry(null); }}>
+                        Neuen Antrag starten
                     </button>
                 </div>
             )}
